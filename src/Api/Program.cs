@@ -1,4 +1,5 @@
 
+using Api.Models;
 using Banking.Application.Accounts.Commands;
 using Banking.Application.Accounts.Queries;
 using Banking.Application.Common;
@@ -15,6 +16,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using Serilog;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 
@@ -61,6 +63,7 @@ builder.Services.AddAuthentication(options =>
 });
 
 builder.Services.AddAuthorization();
+builder.Services.AddScoped<JwtTokenService>();
 
 // MediatR + Domain services
 builder.Services.AddMediatR(typeof(CreateAccountCommand).Assembly);
@@ -69,7 +72,7 @@ builder.Services.AddScoped<IEncryptionService, AesEncryptionService>();
 builder.Services.AddScoped<IAppDbContext>(sp =>
     sp.GetRequiredService<AppDbContext>());
 
-// In-memory caching for local development
+// In-memory caching
 builder.Services.AddDistributedMemoryCache();
 builder.Services.AddSingleton<ICacheService, CacheService>();
 
@@ -77,7 +80,34 @@ builder.Services.AddSingleton<ICacheService, CacheService>();
 builder.Services.AddHttpClient<PaystackClient>();
 
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+
+builder.Services.AddSwaggerGen(options =>
+{
+    options.AddSecurityDefinition("Bearer", new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = Microsoft.OpenApi.Models.SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT",
+        In = Microsoft.OpenApi.Models.ParameterLocation.Header,
+        Description = "Enter your JWT token here."
+    });
+
+    options.AddSecurityRequirement(new Microsoft.OpenApi.Models.OpenApiSecurityRequirement
+    {
+        {
+            new Microsoft.OpenApi.Models.OpenApiSecurityScheme
+            {
+                Reference = new Microsoft.OpenApi.Models.OpenApiReference
+                {
+                    Type = Microsoft.OpenApi.Models.ReferenceType.SecurityScheme,
+                    Id = "Bearer"
+                }
+            },
+            Array.Empty<string>()
+        }
+    });
+});
 
 var app = builder.Build();
 
@@ -124,7 +154,11 @@ using (var scope = app.Services.CreateScope())
             throw new InvalidOperationException(
                 string.Join("; ", createResult.Errors.Select(e => e.Description)));
         }
+    }
 
+    // Ensure the administrator has the Admin role
+    if (!await userMgr.IsInRoleAsync(admin, "Admin"))
+    {
         var roleResult = await userMgr.AddToRoleAsync(admin, "Admin");
 
         if (!roleResult.Succeeded)
@@ -145,12 +179,23 @@ app.UseSerilogRequestLogging();
 app.UseAuthentication();
 app.UseAuthorization();
 
-// Registration
+// Customer Registration
 app.MapPost("/api/auth/register", async (
+    RegisterRequest request,
     UserManager<ApplicationUser> userManager,
-    string email,
-    string password) =>
+    JwtTokenService tokenService) =>
 {
+    if (string.IsNullOrWhiteSpace(request.Email) ||
+        string.IsNullOrWhiteSpace(request.Password))
+    {
+        return Results.BadRequest(new
+        {
+            message = "Email and password are required."
+        });
+    }
+
+    var email = request.Email.Trim();
+
     var user = new ApplicationUser
     {
         UserName = email,
@@ -158,14 +203,65 @@ app.MapPost("/api/auth/register", async (
         EmailConfirmed = true
     };
 
-    var result = await userManager.CreateAsync(user, password);
+    var result = await userManager.CreateAsync(user, request.Password);
 
     if (!result.Succeeded)
+    {
         return Results.BadRequest(result.Errors);
+    }
 
-    await userManager.AddToRoleAsync(user, "Customer");
+    var roleResult = await userManager.AddToRoleAsync(user, "Customer");
 
-    return Results.Ok();
+    if (!roleResult.Succeeded)
+    {
+        await userManager.DeleteAsync(user);
+        return Results.BadRequest(roleResult.Errors);
+    }
+
+    var token = await tokenService.GenerateTokenAsync(user, userManager);
+
+    return Results.Ok(new AuthResponse(
+        token,
+        user.Email!,
+        "Customer"));
+});
+
+// Customer Login
+app.MapPost("/api/auth/login", async (
+    LoginRequest request,
+    UserManager<ApplicationUser> userManager,
+    JwtTokenService tokenService) =>
+{
+    if (string.IsNullOrWhiteSpace(request.Email) ||
+        string.IsNullOrWhiteSpace(request.Password))
+    {
+        return Results.BadRequest(new
+        {
+            message = "Email and password are required."
+        });
+    }
+
+    var email = request.Email.Trim();
+
+    var user = await userManager.FindByEmailAsync(email);
+
+    if (user == null ||
+        !await userManager.CheckPasswordAsync(user, request.Password))
+    {
+        return Results.Unauthorized();
+    }
+
+    var roles = await userManager.GetRolesAsync(user);
+    var role = roles.FirstOrDefault() ?? "Customer";
+
+    var token = await tokenService.GenerateTokenAsync(
+        user,
+        userManager);
+
+    return Results.Ok(new AuthResponse(
+        token,
+        user.Email!,
+        role));
 });
 
 // Create account
@@ -178,12 +274,47 @@ app.MapPost("/api/accounts", async (
 }).RequireAuthorization(policy =>
     policy.RequireRole("Admin", "Teller"));
 
-// Get account
+// Get account - with ownership protection
 app.MapGet("/api/accounts/{id:guid}", async (
     Guid id,
     IMediator mediator,
-    ICacheService cache) =>
+    ICacheService cache,
+    AppDbContext db,
+    ClaimsPrincipal currentUser) =>
 {
+    var isStaff = currentUser.IsInRole("Admin") ||
+                  currentUser.IsInRole("Teller");
+
+    var ownerUserId = await db.AccountsDb
+        .AsNoTracking()
+        .Where(a => a.Id == id)
+        .Select(a => a.OwnerUserId)
+        .FirstOrDefaultAsync();
+
+    if (ownerUserId == null)
+    {
+        return Results.NotFound(new
+        {
+            message = "Account not found."
+        });
+    }
+
+    if (!isStaff)
+    {
+        var currentUserId = currentUser.FindFirstValue(
+            ClaimTypes.NameIdentifier);
+
+        if (string.IsNullOrEmpty(currentUserId))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (ownerUserId != currentUserId)
+        {
+            return Results.Forbid();
+        }
+    }
+
     var cacheKey = $"acct:{id}";
 
     var dto = await cache.GetOrSetAsync(
@@ -194,18 +325,53 @@ app.MapGet("/api/accounts/{id:guid}", async (
     return Results.Ok(dto);
 }).RequireAuthorization();
 
-// Account transactions
+// Account transactions - with ownership protection
 app.MapGet("/api/accounts/{id:guid}/transactions", async (
     Guid id,
     int page,
     int pageSize,
-    IMediator mediator) =>
+    IMediator mediator,
+    AppDbContext db,
+    ClaimsPrincipal currentUser) =>
 {
+    var isStaff = currentUser.IsInRole("Admin") ||
+                  currentUser.IsInRole("Teller");
+
+    var ownerUserId = await db.AccountsDb
+        .AsNoTracking()
+        .Where(a => a.Id == id)
+        .Select(a => a.OwnerUserId)
+        .FirstOrDefaultAsync();
+
+    if (ownerUserId == null)
+    {
+        return Results.NotFound(new
+        {
+            message = "Account not found."
+        });
+    }
+
+    if (!isStaff)
+    {
+        var currentUserId = currentUser.FindFirstValue(
+            ClaimTypes.NameIdentifier);
+
+        if (string.IsNullOrEmpty(currentUserId))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (ownerUserId != currentUserId)
+        {
+            return Results.Forbid();
+        }
+    }
+
     var list = await mediator.Send(
         new GetTransactionsQuery(
             id,
-            page == 0 ? 1 : page,
-            pageSize == 0 ? 50 : pageSize));
+            page <= 0 ? 1 : page,
+            pageSize <= 0 ? 50 : Math.Min(pageSize, 100)));
 
     return Results.Ok(list);
 }).RequireAuthorization();
@@ -249,13 +415,56 @@ app.MapPost("/api/transactions/transfer", async (
 }).RequireAuthorization(policy =>
     policy.RequireRole("Admin", "Teller"));
 
-// Monthly statements
+// Monthly statements - with ownership protection
 app.MapGet("/api/statements/monthly", async (
     Guid accountId,
     int year,
     int month,
-    IMediator mediator) =>
+    IMediator mediator,
+    AppDbContext db,
+    ClaimsPrincipal currentUser) =>
 {
+    var isStaff = currentUser.IsInRole("Admin") ||
+                  currentUser.IsInRole("Teller");
+
+    var ownerUserId = await db.AccountsDb
+        .AsNoTracking()
+        .Where(a => a.Id == accountId)
+        .Select(a => a.OwnerUserId)
+        .FirstOrDefaultAsync();
+
+    if (ownerUserId == null)
+    {
+        return Results.NotFound(new
+        {
+            message = "Account not found."
+        });
+    }
+
+    if (!isStaff)
+    {
+        var currentUserId = currentUser.FindFirstValue(
+            ClaimTypes.NameIdentifier);
+
+        if (string.IsNullOrEmpty(currentUserId))
+        {
+            return Results.Unauthorized();
+        }
+
+        if (ownerUserId != currentUserId)
+        {
+            return Results.Forbid();
+        }
+    }
+
+    if (month < 1 || month > 12 || year < 1)
+    {
+        return Results.BadRequest(new
+        {
+            message = "A valid year and month are required."
+        });
+    }
+
     var list = await mediator.Send(
         new GetMonthlyStatementQuery(accountId, year, month));
 
@@ -269,12 +478,43 @@ app.MapPost("/api/payments/deposit", async (
     int amountKobo,
     string reference) =>
 {
-    var result = await client.InitializeTransactionAsync(
-        email, amountKobo, reference);
+    if (!client.IsConfigured)
+    {
+        return Results.Problem(
+            "Paystack is not configured.",
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
 
-    return Results.Ok(
-        JsonSerializer.Deserialize<object>(
-            result.RootElement.GetRawText()));
+    if (string.IsNullOrWhiteSpace(email) ||
+        !email.Contains('@') ||
+        amountKobo <= 0 ||
+        string.IsNullOrWhiteSpace(reference) ||
+        reference.Length < 8 ||
+        reference.Length > 100)
+    {
+        return Results.BadRequest(new
+        {
+            message = "Invalid payment details."
+        });
+    }
+
+    try
+    {
+        using var result = await client.InitializeTransactionAsync(
+            email,
+            amountKobo,
+            reference);
+
+        return Results.Ok(
+            JsonSerializer.Deserialize<object>(
+                result.RootElement.GetRawText()));
+    }
+    catch (HttpRequestException)
+    {
+        return Results.Problem(
+            "Payment provider is currently unavailable.",
+            statusCode: StatusCodes.Status502BadGateway);
+    }
 }).RequireAuthorization();
 
 app.Run();
