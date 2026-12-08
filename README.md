@@ -1,209 +1,161 @@
 ﻿# Banking Backend API
 
-A banking backend application built with ASP.NET Core and .NET 10. It provides core banking operations, user management, account management, transaction processing and monthly statements.
+A banking backend API developed with C# and ASP.NET Core on .NET 10. It handles customer authentication, bank account management, financial transactions and monthly account statements.
 
-## Technologies
+## Technologies Used
 
-- .NET 10 / ASP.NET Core Web API
-- C#
-- SQL Server
+- C# and .NET 10
+- ASP.NET Core Minimal APIs
+- Microsoft SQL Server
 - Entity Framework Core
-- ASP.NET Core Identity
-- JWT authentication and role-based authorisation
-- CQRS and MediatR
-- In-memory distributed caching
-- Serilog
-- Paystack integration (optional)
+- JWT Authentication and Role-Based Authorization
+- MediatR and CQRS
 - Swagger / OpenAPI
+- Serilog
 - xUnit
-
-## Project Architecture
-
-The solution follows a layered architecture:
-
-- **Domain:** Core banking entities and business rules.
-- **Application:** Banking operations, commands, queries and application logic.
-- **Infrastructure:** Database access, persistence, encryption, caching and external services.
-- **API:** HTTP endpoints and application configuration.
-- **UnitTests:** Automated tests for selected application components.
+- Paystack integration (optional)
 
 ## Main Features
 
-- Customer registration
-- Bank account creation and account details
-- Account transaction history
+### User Authentication
+- Customer registration and login
+- JWT-based authentication
+- Role-based access for Admin, Teller and Customer
+
+### Account Management
+- Bank account creation
+- Account details retrieval
+- Account ownership validation
+
+### Financial Transactions
 - Deposits
 - Withdrawals
-- Transfers between accounts
+- Transfers
+- Transaction history
+
+### Account Statements
 - Monthly account statements
-- Role-based access for Admin, Teller and Customer
-- Encrypted sensitive data
-- Account details caching
+- Month and year validation
+- Account ownership protection
+
+### Payment Integration
 - Optional Paystack payment initialisation
+- Payment configuration checks
+- Clear error responses when payment configuration is unavailable
+
+## Project Structure
+
+The solution is organised into separate projects:
+
+- `src/Api` – API endpoints and application configuration.
+- `src/Application` – Application operations, commands and queries.
+- `src/Domain` – Banking entities and business rules.
+- `src/Infrastructure` – Database operations, migrations and external integrations.
+- `tests/UnitTests` – Automated tests.
+- `docs` – Database documentation and SQL scripts.
+
+The application follows a layered architecture and uses CQRS with MediatR to organise request handling.
 
 ## Requirements
 
+Before running the application, you need:
+
 - .NET 10 SDK
-- SQL Server Express or another supported SQL Server instance
-- SQL Server Management Studio (optional)
+- Microsoft SQL Server
 - Git
+- Visual Studio 2022 or a compatible code editor
 
-## Getting Started
+## Getting the Project
 
-### 1. Clone the repository
+Clone the repository:
 
-```bash
-git clone YOUR_GITHUB_REPOSITORY_URL
-cd BankingBackend-main
-```
+`git clone https://github.com/emmex-devz/BankingBackend.git`
 
-### 2. Configure the database
+Move into the project directory:
 
-The application uses SQL Server.
+`cd BankingBackend`
 
-Create a database connection string for your SQL Server instance. For example:
+Open `BankingBackend.sln` in Visual Studio.
 
-```text
-Server=YOUR_SERVER_NAME;Database=BankingBackendDB;Trusted_Connection=True;TrustServerCertificate=True;
-```
+## Local Configuration
 
-Initialise User Secrets:
+The application uses the following configuration settings:
 
-```bash
-dotnet user-secrets init --project src/Api/Api.csproj
-```
+- `ConnectionStrings:Default` – SQL Server connection string.
+- `Jwt:Key` – Secret key used to sign authentication tokens.
+- `Jwt:Issuer` – JWT token issuer.
+- `Jwt:Audience` – Intended token audience.
+- `SeedAdmin:Password` – Password for the seeded administrator account.
 
-Configure the database connection:
+Sensitive values should be stored using .NET User Secrets during local development. The User Secrets configuration is already defined in the API project.
 
-```bash
-dotnet user-secrets set "ConnectionStrings:Default" "YOUR_CONNECTION_STRING" --project src/Api/Api.csproj
-```
+## Database Setup
 
-### 3. Configure application secrets
+Configure the SQL Server connection string, JWT settings and administrator password using .NET User Secrets.
 
-Set the following values using .NET User Secrets:
+Apply the Entity Framework Core migrations from the solution directory using:
 
-- `Jwt:Key`
-- `Jwt:Issuer`
-- `Jwt:Audience`
-- `Encryption:Key`
-- `SeedAdmin:Password`
+`dotnet ef database update --project src/Infrastructure/Infrastructure.csproj --startup-project src/Api/Api.csproj`
 
-Use strong, randomly generated keys and passwords. Never commit real secrets to source control.
+## Building and Testing
 
-The application also seeds an administrator account with the email address:
+Build the solution:
 
-```text
-admin@bank.local
-```
+`dotnet build`
 
-Set its password through `SeedAdmin:Password` in User Secrets.
+Run the automated tests:
 
-### 4. Apply database migrations
+`dotnet test`
 
-From the solution directory, run:
+The latest local test run completed with 3 tests passed and 0 failures.
 
-```bash
-dotnet ef database update --project src/Infrastructure/Infrastructure.csproj --startup-project src/Api/Api.csproj
-```
+## Running the API
 
-### 5. Build the solution
+Start the application:
 
-```bash
-dotnet restore
-dotnet build
-```
+`dotnet run --project src/Api/Api.csproj --no-build --no-launch-profile --urls http://localhost:5055`
 
-### 6. Run the API
+Open Swagger in your browser:
 
-```bash
-dotnet run --project src/Api/Api.csproj
-```
+`http://localhost:5055/swagger`
 
-When the API starts, open its Swagger documentation using the local address displayed by the application.
+## Available API Endpoints
 
-For example:
-
-```text
-http://localhost:5055/swagger
-```
-
-### 7. Run automated tests
-
-```bash
-dotnet test
-```
-
-## API Operations
-
-The API includes endpoints for:
-
-| Operation | Endpoint |
-|---|---|
-| Customer registration | `POST /api/auth/register` |
-| Create bank account | `POST /api/accounts` |
-| Get account details | `GET /api/accounts/{id}` |
-| Get account transactions | `GET /api/accounts/{id}/transactions` |
-| Deposit | `POST /api/transactions/deposit` |
-| Withdraw | `POST /api/transactions/withdraw` |
-| Transfer | `POST /api/transactions/transfer` |
-| Monthly statement | `GET /api/statements/monthly` |
-| Initialise Paystack payment | `POST /api/payments/deposit` |
-
-Consult Swagger for the available request parameters and response details.
+| Method | Endpoint | Description |
+|---|---|---|
+| POST | `/api/auth/register` | Register a customer |
+| POST | `/api/auth/login` | Authenticate a customer |
+| POST | `/api/accounts` | Create a bank account |
+| GET | `/api/accounts/{id:guid}` | Retrieve account details |
+| GET | `/api/accounts/{id:guid}/transactions` | View account transactions |
+| POST | `/api/transactions/deposit` | Deposit funds |
+| POST | `/api/transactions/withdraw` | Withdraw funds |
+| POST | `/api/transactions/transfer` | Transfer funds |
+| GET | `/api/statements/monthly` | Generate a monthly statement |
+| POST | `/api/payments/deposit` | Initialise a Paystack payment |
 
 ## Security
 
-- ASP.NET Core Identity for user management.
-- JWT bearer authentication.
-- Role-based authorisation.
-- Sensitive data encryption.
-- Database connection strings and application secrets stored outside source control using User Secrets.
+The application includes:
 
-## Caching
-
-The project currently uses in-memory distributed caching for account detail reads. Redis is not required for the current local development configuration.
+- JWT-based authentication.
+- Role-based access control.
+- Account ownership validation.
+- Secure storage of development secrets through User Secrets.
+- Encryption services.
 
 ## Payment Integration
 
-Paystack integration is included as an optional feature. A valid Paystack secret key must be configured before using the payment endpoint.
+Paystack integration is optional. The current implementation supports payment initialisation only. Payment verification, webhook processing and automatic account crediting after payment confirmation are not yet implemented.
 
-Configure it through User Secrets:
+## Current Development Status
 
-```bash
-dotnet user-secrets set "Paystack:SecretKey" "YOUR_PAYSTACK_SECRET_KEY" --project src/Api/Api.csproj
-```
+The main banking API features are implemented, including authentication, account management, deposits, withdrawals, transfers and monthly statements.
 
-## Repository Structure
+Further improvements can include payment verification, webhook processing, expanded automated tests and additional banking features.
 
-```text
-BankingBackend-main/
-│
-├── BankingBackend.sln
-├── README.md
-├── docker-compose.yml
-├── docs/
-│
-├── src/
-│   ├── Api/
-│   ├── Application/
-│   ├── Domain/
-│   └── Infrastructure/
-│
-└── tests/
-    └── UnitTests/
-```
+## Developer
 
-## Current Test Status
+**Maintainer:** Emmex-Devz
 
-The automated test suite has been executed successfully:
-
-- Total tests: 3
-- Passed: 3
-- Failed: 0
-
-## Development Notes
-
-This project is intended as a banking backend demonstration and development project. It is not presented as a production-ready banking platform.
-
-Further development can include expanded integration testing, payment webhook processing, additional validation, monitoring and deployment configuration.
+**GitHub Repository:** https://github.com/emmex-devz/BankingBackend
